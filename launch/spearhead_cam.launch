@@ -1,0 +1,21 @@
+<launch>
+    <arg name="output" default="screen"/>
+
+    <node pkg="spearhead_cam_detection" type="spearhead_detector.py"
+          name="spearhead_cam_detector" output="$(arg output)">
+        <param name="topic"        value="/usb_cam/image_raw/compressed"/>
+        <param name="frame_id"     value="head_camera"/>
+        <param name="process_rate" value="30.0"/>
+        <param name="blur_ksize"   value="5"/>   <!-- Gaussian blur kernel (odd) -->
+        <param name="black_thresh" value="60"/>  <!-- intensity below this = black -->
+
+
+        <!-- ROI crop in pixels: [u, v] top-left .. bottom-right (image is 640x480) -->
+        <rosparam param="crop_min">[80, 80]</rosparam>
+        <rosparam param="crop_max">[680, 400]</rosparam>
+
+        <!-- range-from-size: real diameter of the detected black circle (metres).
+             /spearhead_cam/position = [X, Y, Z, found] in the camera optical frame. -->
+        <param name="circle_diameter_m" value="0.020"/>   <!-- 20 mm -->
+    </node>
+</launch>

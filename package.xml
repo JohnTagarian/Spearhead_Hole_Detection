@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>spearhead_cam_detection</name>
+  <version>0.0.0</version>
+  <description>
+    Camera image-processing node (Global Shutter / usb_cam) that detects the
+    black target circle on the spearhead box and reports its position.
+    Built with the same Pipe-Filter architecture as the rs_* detection packages.
+  </description>
+
+  <maintainer email="irap@eng.kmutnb.ac.th">iRAP</maintainer>
+  <license>TODO</license>
+
+  <buildtool_depend>catkin</buildtool_depend>
+
+  <depend>rospy</depend>
+  <depend>std_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>cv_bridge</depend>
+  <depend>dynamic_reconfigure</depend>
+
+  <export>
+  </export>
+</package>
