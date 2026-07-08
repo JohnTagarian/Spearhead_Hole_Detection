@@ -1,69 +1,49 @@
 # spearhead_cam_detection
 
-ROS1 (Noetic) camera image-processing package for a **Global Shutter** camera
-(published by `usb_cam`). The goal is to detect the black target circle on the
-spearhead box and report its position `(x, y)`.
+ROS1 Noetic package for detecting the black circular target on the spearhead box
+from a `usb_cam` global-shutter camera stream.
 
-Built with the same **Pipe-Filter** architecture as the `rs_*` detection
-packages: the node keeps the latest frame, then `process()` runs it through a
-short, ordered chain of small filter methods `_xxx(img, ...) -> img`.
-
-> **Current state — Stage 1:** subscribe the **compressed** stream, decode, and
-> **crop** to a pixel ROI. The remaining stages (gray → black threshold →
-> morphology → circle finding → `(x, y)`) and calibration are added later.
+The detector subscribes to the compressed camera image, crops a region of
+interest, segments dark blobs, filters contours by circular shape, and publishes
+the selected target as `[X, Y, Z, found]` in the camera optical frame.
 
 ---
 
-## Pipeline Overview
+## Pipeline
 
+```text
+/usb_cam/image_raw/compressed
+        |
+        v
+spearhead_cam_detector
+        |
+        +-- decode CompressedImage -> BGR
+        +-- crop ROI
+        +-- grayscale
+        +-- Gaussian blur
+        +-- black threshold
+        +-- morphology open/close
+        +-- contour gates: area, circularity, aspect ratio, fill
+        +-- range-from-size using /usb_cam/camera_info
+        |
+        +--> /spearhead_cam/position
+        +--> /spearhead_cam/image_debug
+        +--> /spearhead_cam/image_cropped
+        +--> /spearhead_cam/image_gray
+        +--> /spearhead_cam/image_mask
+        +--> /spearhead_cam/image_candidates
 ```
-[usb_cam]
-   │ /usb_cam/image_raw/compressed   (sensor_msgs/CompressedImage, JPEG)
-   ▼
-[spearhead_cam_detector]
-   │  callback: decode (cv_bridge) -> BGR, keep latest frame
-   │
-   │  process() @ ~process_rate:
-   │     └─► _crop   (pixel AABB ROI)         ← Stage 1 (done)
-   │         · _to_gray / _black_threshold / _morph / _find_circle  ← (next)
-   │
-   ├── /spearhead_cam/image_debug    (Image — full frame + ROI rectangle, cyan)
-   └── /spearhead_cam/image_cropped  (Image — cropped ROI)
+
+Position is computed from the apparent pixel radius of a known-size circle:
+
+```text
+Z = fx * circle_diameter / (2 * radius_px)
+X = (u - cx) * Z / fx
+Y = (v - cy) * Z / fy
 ```
 
-The node subscribes the **compressed** topic (JPEG, ~tens of KB/frame) instead
-of `image_raw` (2.76 MB/frame at 1280×720 `rgb8`) to keep bandwidth/latency low;
-`cv_bridge` decodes it to BGR transparently.
-
----
-
-## Node: `spearhead_detector.py`
-
-### Subscribed topics
-
-| Topic | Type | Description |
-|---|---|---|
-| `~topic` (default `/usb_cam/image_raw/compressed`) | `sensor_msgs/CompressedImage` | Global-shutter camera stream (JPEG) |
-
-### Published topics
-
-| Topic | Type | Description |
-|---|---|---|
-| `/spearhead_cam/image_debug` | `sensor_msgs/Image` | Full frame with the ROI rectangle drawn (cyan) |
-| `/spearhead_cam/image_cropped` | `sensor_msgs/Image` | The cropped ROI (input to the next stages) |
-
-### Parameters
-
-| Param | Default | Description |
-|---|---|---|
-| `~topic` | `/usb_cam/image_raw/compressed` | Input compressed-image topic |
-| `~frame_id` | `head_camera` | `frame_id` stamped on published images |
-| `~process_rate` | `30.0` | Pipeline tick rate (Hz) |
-| `~crop_min` | `[320, 120]` | ROI top-left corner `[u, v]` in pixels |
-| `~crop_max` | `[1120, 660]` | ROI bottom-right corner `[u, v]` in pixels |
-
-`crop_min` / `crop_max` are passed as `<rosparam>` lists (same convention as the
-`rs_*` AABB crops) and are clamped to the image bounds inside `_crop`.
+The output frame convention follows the camera optical frame: `X` right, `Y`
+down, `Z` forward. Camera intrinsics are read from `sensor_msgs/CameraInfo`.
 
 ---
 
@@ -75,46 +55,168 @@ catkin_make
 source devel/setup.bash
 ```
 
+---
+
 ## Run
+
+Start the camera/calibration publisher first, then run:
 
 ```bash
 roslaunch spearhead_cam_detection spearhead_cam.launch
 ```
 
-## Tune the ROI
+Useful viewers:
 
 ```bash
-# watch the ROI rectangle on the live frame
 rqt_image_view /spearhead_cam/image_debug
-# watch the cropped result
-rqt_image_view /spearhead_cam/image_cropped
-
-# move the crop without editing code
-rosparam set /spearhead_cam_detector/crop_min "[400, 150]"   # (re-launch to apply)
+rqt_image_view /spearhead_cam/image_mask
+rqt_image_view /spearhead_cam/image_candidates
+rostopic echo /spearhead_cam/position
 ```
 
-> Params are read once at startup. After changing them in the launch file (or via
-> `rosparam set`), restart the node to apply.
+For live tuning:
+
+```bash
+rosrun rqt_reconfigure rqt_reconfigure
+```
+
+---
+
+## Main Node
+
+`scripts/spearhead_detector.py`
+
+### Subscribed Topics
+
+| Topic | Type | Description |
+|---|---|---|
+| `~topic` | `sensor_msgs/CompressedImage` | Input camera image. Default: `/usb_cam/image_raw/compressed` |
+| `~camera_info_topic` | `sensor_msgs/CameraInfo` | Camera intrinsics. Default: `/usb_cam/camera_info` |
+
+### Published Topics
+
+| Topic | Type | Description |
+|---|---|---|
+| `/spearhead_cam/position` | `std_msgs/Float32MultiArray` | `[X, Y, Z, found]`, metres, camera optical frame |
+| `/spearhead_cam/image_debug` | `sensor_msgs/Image` | Full image with ROI, selected circle, pixel center, and range overlay |
+| `/spearhead_cam/image_cropped` | `sensor_msgs/Image` | Cropped ROI in BGR |
+| `/spearhead_cam/image_gray` | `sensor_msgs/Image` | Blurred grayscale ROI |
+| `/spearhead_cam/image_mask` | `sensor_msgs/Image` | Binary black-object mask |
+| `/spearhead_cam/image_candidates` | `sensor_msgs/Image` | Candidate contour diagnostics, published only when viewed |
+
+When no valid circle is found, or when no `CameraInfo` has arrived yet,
+`/spearhead_cam/position` publishes:
+
+```text
+[0.0, 0.0, 0.0, 0.0]
+```
+
+When a target is found:
+
+```text
+[X, Y, Z, 1.0]
+```
+
+---
+
+## Launch Parameters
+
+Defined in `launch/spearhead_cam.launch`.
+
+| Param | Launch value | Description |
+|---|---:|---|
+| `~topic` | `/usb_cam/image_raw/compressed` | Input compressed image topic |
+| `~frame_id` | `head_camera` | `frame_id` used on debug image outputs |
+| `~process_rate` | `30.0` | Detector loop rate in Hz |
+| `~crop_min` | `[80, 80]` | ROI top-left pixel `[u, v]` |
+| `~crop_max` | `[680, 400]` | ROI bottom-right pixel `[u, v]`; clamped to image bounds |
+| `~circle_diameter_m` | `0.020` | Real black-circle diameter in metres |
+
+The node has built-in crop defaults of `[180, 120]` to `[540, 320]`, but the
+launch file overrides them. Crop parameters are read at startup, so edit the
+launch file and restart the node after changing them.
+
+Example:
+
+```bash
+rosnode kill /spearhead_cam_detector
+roslaunch spearhead_cam_detection spearhead_cam.launch
+```
+
+---
+
+## Dynamic Reconfigure
+
+Runtime tuning is provided by `cfg/SpearheadCam.cfg`.
+
+| Parameter | Default | Range | Description |
+|---|---:|---:|---|
+| `black_thresh` | `60` | `0..255` | Pixel intensity below this is treated as black |
+| `blur_ksize` | `5` | `1..31` | Gaussian blur kernel; even values are snapped to odd |
+| `min_area` | `500` | `0..50000` | Minimum contour area in px^2 |
+| `min_circularity` | `0.80` | `0.0..1.0` | Minimum `4*pi*A/P^2` score |
+| `max_aspect` | `1.30` | `1.0..5.0` | Maximum long/short side ratio |
+| `min_fill` | `0.80` | `0.0..1.0` | Minimum contour area divided by enclosing-circle area |
+
+Open:
+
+```bash
+rosrun rqt_reconfigure rqt_reconfigure
+```
+
+Then select `/spearhead_cam_detector`.
+
+---
+
+## Candidate Debug Colors
+
+`/spearhead_cam/image_candidates` draws every contour that passes the small noise
+floor, with the rejection reason:
+
+| Color | Meaning |
+|---|---|
+| Green | selected best circle |
+| Yellow | passed all gates but was not selected |
+| Gray | too small / area gate |
+| Orange | failed circularity |
+| Cyan | failed aspect ratio |
+| Magenta | failed fill ratio |
+
+---
+
+## Calibration Notes
+
+The detector needs a valid `/usb_cam/camera_info` message to compute `X, Y, Z`.
+Without it, circle detection can still appear in the debug image, but position
+will publish `found = 0.0`.
+
+Two helper scripts are included for plane/homography experiments:
+
+| Script | Purpose |
+|---|---|
+| `scripts/compute_homography.py` | Computes a homography from manually entered pixel/world correspondences |
+| `scripts/homography_from_chessboard.py` | Computes a homography from a visible chessboard and saves `/tmp/homography_debug.png` |
+
+The current detector uses range-from-size, not the homography output.
 
 ---
 
 ## Dependencies
 
-| Package | Used for |
-|---|---|
-| `rospy` | ROS Python client |
-| `sensor_msgs` | `CompressedImage`, `Image` |
-| `std_msgs` / `geometry_msgs` | position output (added with the detection stages) |
-| `cv_bridge` | ROS image ⇄ OpenCV conversion |
-| `numpy`, `opencv-python` | image processing |
+ROS packages:
 
----
+```text
+rospy
+std_msgs
+sensor_msgs
+geometry_msgs
+cv_bridge
+dynamic_reconfigure
+```
 
-## Roadmap
+Python/OpenCV:
 
-1. **Stage 1 (done):** compressed subscribe → decode → crop.
-2. **Detection:** gray → black threshold → morphology → contour filter
-   (circularity / aspect / fill, ported from `camtest.py`) → pick best circle.
-3. **Output:** publish `/spearhead_cam/position` (`Float32MultiArray [x, y, found]`).
-4. **Calibration (last):** map pixel `(u, v)` → real-world `(X, Y)` in a single
-   `pixel_to_world()` hook; the message shape stays the same.
+```text
+numpy
+opencv-python
+```
